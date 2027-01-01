@@ -1,0 +1,17 @@
+# Build outputs
+[Bb]in/
+[Oo]bj/
+dist/
+
+# IDE & editor files
+.idea/
+.vs/
+*.user
+*.suo
+*.cache
+
+# CI / release artifacts
+_ci_tools/
+release-notes.md
+__pycache__/
+*.pyc

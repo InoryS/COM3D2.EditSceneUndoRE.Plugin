@@ -1,0 +1,201 @@
+name: Release
+
+# 推送 v* tag 即发版，也可以在 Actions 页面手动补发一个已有的 tag
+# Pushing a v* tag publishes a release; an existing tag can also be re-published manually
+on:
+  push:
+    tags: [ "v*" ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag，必须已存在于仓库中（例如 v1.0.0）/ Tag to publish, must already exist (e.g. v1.0.0)"
+        required: true
+        type: string
+      regenerate_notes:
+        description: "release 已存在时是否重新生成正文（会覆盖手动编辑）/ Regenerate the body of an existing release (overwrites manual edits)"
+        required: false
+        type: boolean
+        default: false
+
+# 默认不授予任何权限，由下面的 job 各自声明需要的最小权限
+# No permission by default; each job below declares only what it needs
+permissions: { }
+
+# 同一个 tag 同时只跑一个发布流程，避免 tag push 与手动触发重复创建 release
+# One release run per tag, so a tag push and a manual dispatch cannot race each other
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  # 编译 job 只读，不持有写权限
+  # The build job is read-only and holds no write permission
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+          # 不把 token 写进 .git/config，构建期间运行的代码就读不到它
+          # Keep the token out of .git/config so code running during the build cannot read it
+          persist-credentials: false
+
+      # 发布脚本单独从触发 workflow 的 ref 检出，这样手动补发不含 .github/scripts 的旧 tag 也能跑
+      # Checkout the release scripts from the workflow's own ref, so re-releasing old tags works
+      - name: Checkout Release Scripts
+        uses: actions/checkout@v6
+        with:
+          path: _ci_tools
+          sparse-checkout: |
+            .github/scripts/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Resolve Release Metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::error::tag ${TAG} does not exist in this repository"
+            exit 1
+          fi
+          # 版本号只认插件主类里的 PluginVersion 常量，和 tag 对不上说明忘了改版本号，直接失败
+          # The PluginVersion constant is the only version source; a mismatch with the tag fails the build
+          VERSION="$(python3 _ci_tools/.github/scripts/version.py)"
+          if [ -z "${VERSION}" ]; then
+            echo "::error::cannot read PluginVersion from the plugin source"
+            exit 1
+          fi
+          TAG_BASE="${TAG%%-*}"
+          if [ "v${VERSION}" != "${TAG_BASE}" ]; then
+            echo "::error::PluginVersion is ${VERSION}, does not match tag ${TAG}"
+            exit 1
+          fi
+          ARCHIVE_VERSION="${TAG#v}"
+          # 带连字符的 tag（如 v1.0.0-rc1）视为预发布
+          # A tag with a hyphen (v1.0.0-rc1 and so on) is treated as a prerelease
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE=true
+          else
+            PRERELEASE=false
+          fi
+          {
+            echo "tag=${TAG}"
+            echo "version=${ARCHIVE_VERSION}"
+            echo "prerelease=${PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.x'
+
+      # COM3D2 是 Unity 5.6 / net35，COM3D2.5 是 Unity 2022 / net48，两个都要编
+      # Both targets are built: COM3D2 is Unity 5.6 / net35, COM3D2.5 is Unity 2022 / net48
+      - name: Build COM3D2
+        run: dotnet build COM3D2.EditSceneUndoRE.Plugin.slnx -c COM3D2-Release
+
+      - name: Build COM3D25
+        run: dotnet build COM3D2.EditSceneUndoRE.Plugin.slnx -c COM3D25_UNITY_2022-Release
+
+      - name: Package Release Archives
+        run: |
+          python3 _ci_tools/.github/scripts/package.py \
+            --target COM3D2 \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build-root COM3D2.EditSceneUndoRE.Plugin/bin/Release \
+            --output-dir dist
+          python3 _ci_tools/.github/scripts/package.py \
+            --target COM3D25 \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build-root COM3D2.EditSceneUndoRE.Plugin/bin/Release \
+            --output-dir dist
+          ls -l dist/
+
+      - name: Upload Archives
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-archives
+          path: dist/*.zip
+          retention-days: 1
+          if-no-files-found: error
+
+  # 只有这个 job 有写权限；它不编译，只生成正文并调用 gh 发布
+  # Only this job has write access; it builds nothing and just renders the notes and calls gh
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      # 不指定 ref，用触发 workflow 的那个 ref：tag push 时取 tag，手动补发旧 tag 时取默认分支
+      # Leave ref unset so scripts and template come from the same ref as the workflow itself
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download Archives
+        uses: actions/download-artifact@v7
+        with:
+          name: release-archives
+          path: dist
+
+      - name: Generate Release Notes
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          python3 .github/scripts/release_notes.py \
+            --tag "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --template .github/release-notes/template.md \
+            --output release-notes.md
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          REGENERATE_NOTES: ${{ github.event.inputs.regenerate_notes || 'false' }}
+        run: |
+          ASSETS=(dist/*.zip)
+          # release 已存在就更新，方便对同一个 tag 重跑
+          # Update the release when it already exists, so the same tag can be re-run
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            # 手动改过的正文默认保留，只有明确要求时才重新生成
+            # Keep a hand-edited body unless regeneration was explicitly requested
+            if [ "${REGENERATE_NOTES}" = "true" ]; then
+              gh release edit "${TAG}" \
+                --title "${TAG}" \
+                --notes-file release-notes.md \
+                --prerelease="${PRERELEASE}"
+            else
+              echo "keeping the existing release body (regenerate_notes=false)"
+              gh release edit "${TAG}" \
+                --title "${TAG}" \
+                --prerelease="${PRERELEASE}"
+            fi
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${TAG}" \
+              --verify-tag \
+              --title "${TAG}" \
+              --notes-file release-notes.md \
+              --prerelease="${PRERELEASE}" \
+              "${ASSETS[@]}"
+          fi
+          gh release view "${TAG}" --json assets --jq '.assets[].name'

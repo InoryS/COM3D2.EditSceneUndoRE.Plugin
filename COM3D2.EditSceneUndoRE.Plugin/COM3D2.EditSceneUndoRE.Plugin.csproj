@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Configurations>COM3D2-Debug;COM3D2-Release;COM3D25_UNITY_2022-Debug;COM3D25_UNITY_2022-Release</Configurations>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>COM3D2.EditSceneUndoRE.Plugin</RootNamespace>
+    <RestoreAdditionalProjectSources>https://nuget.bepinex.dev/v3/index.json;https://nuget.samboy.dev/v3/index.json</RestoreAdditionalProjectSources>
+    <Version>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/COM3D2.EditSceneUndoRE.Plugin.cs')), 'PluginVersion\s*=\s*&quot;([0-9.]+)&quot;').Groups[1].Value)</Version>
+  </PropertyGroup>
+
+  <Choose>
+    <When Condition="$(Configuration.StartsWith('COM3D25_UNITY_2022-'))">
+      <PropertyGroup>
+        <Game>COM3D25</Game>
+        <TargetFramework>net48</TargetFramework>
+        <DefineConstants>$(DefineConstants);COM3D25_UNITY_2022</DefineConstants>
+        <GameLibsVersion>3.49.7-r.0</GameLibsVersion>
+        <UnityVersion>2022.3.62</UnityVersion>
+      </PropertyGroup>
+    </When>
+    <Otherwise>
+      <PropertyGroup>
+        <Game>COM3D2</Game>
+        <TargetFramework>net35</TargetFramework>
+        <DefineConstants>$(DefineConstants);COM3D2</DefineConstants>
+        <GameLibsVersion>2.49.7-r.0</GameLibsVersion>
+        <UnityVersion>5.6.4</UnityVersion>
+      </PropertyGroup>
+    </Otherwise>
+  </Choose>
+
+  <PropertyGroup>
+    <AssemblyName>$(Game).EditSceneUndoRE.Plugin</AssemblyName>
+    <OutputPath>bin/Debug/$(Game)/</OutputPath>
+    <DefineConstants Condition="$(Configuration.EndsWith('Debug'))">$(DefineConstants);DEBUG;TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="$(Configuration.EndsWith('Release'))">
+    <Optimize>true</Optimize>
+    <OutputPath>bin/Release/$(Game)/</OutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="COM3D2.GameLibs" Version="$(GameLibsVersion)" IncludeAssets="compile" />
+    <PackageReference Include="UnityEngine.Modules" Version="$(UnityVersion)" IncludeAssets="compile" />
+    <PackageReference Include="BepInEx.Core" Version="5.4.21" />
+    <PackageReference Include="BepInEx.Analyzers" Version="1.0.8" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
